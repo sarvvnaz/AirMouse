@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="am_bg">#14151D</color>
+    <color name="am_surface">#262638</color>
+    <color name="am_surface_deep">#1B1D27</color>
+    <color name="am_outline">#45445E</color>
+    <color name="am_mint">#83EBC9</color>
+    <color name="am_lavender">#E4DDFB</color>
+    <color name="am_muted">#AAA9C4</color>
+    <color name="am_warning">#FFAFAD</color>
+</resources>
