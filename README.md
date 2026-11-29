@@ -23,6 +23,10 @@ These screenshots are from the submitted project report. They show an earlier ve
 
 ## Run it
 
+First version:
+
+Download from [here](app-debug.apk)
+
 The Android app needs Android 10 or later. Start the receiver on a laptop with Python and PyAutoGUI installed, connect the phone and laptop to the same Wi-Fi network, then enter the laptop's local IP address and port `5000` in the app.
 
 ```bash
@@ -37,4 +41,3 @@ cd sender
 ./gradlew assembleDebug
 ```
 
-The repository ZIP does not include a built APK. We can add one after the updated UI is ready.
