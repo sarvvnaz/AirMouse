@@ -4,6 +4,10 @@ AirMouse lets you move a laptop cursor by turning an Android phone. The phone re
 
 This was a four-person course project at the University of Tehran. The detailed report walks through how we built it, what gave us trouble, and what the Perfetto trace showed.
 
+## Demo and report
+
+[Watch the demo video](docs/media/airmouse-demo.MOV) · [Read the implementation and Perfetto report](docs/PROJECT_REPORT.md)
+
 ## Screenshots
 
 These screenshots are from the submitted project report. They show an earlier version of the app, so the interface may look different from the version we add later.
@@ -16,9 +20,6 @@ These screenshots are from the submitted project report. They show an earlier ve
 | --- | --- |
 | ![Sensor calibration steps](docs/media/report-calibration-screen.png) | ![Magnetometer calibration screen](docs/media/report-magnetometer-screen.png) |
 
-## Demo and report
-
-[Watch the demo video](docs/media/airmouse-demo.MOV) · [Read the implementation and Perfetto report](docs/PROJECT_REPORT.md)
 
 ## Run it
 
