@@ -38,8 +38,6 @@ public class UdpMouseClient {
     private double pendingDx = 0.0;
     private double pendingDy = 0.0;
     private boolean hasPendingMove = false;
-    // Timestamp (SensorEvent.timestamp, elapsedRealtimeNanos base) of the oldest
-    // sensor sample folded into the pending move; used for the latency counter.
     private long pendingSensorTsNs = 0L;
 
     private static class PendingPacket {
@@ -112,7 +110,6 @@ public class UdpMouseClient {
             try {
                 sendRaw(json);
                 if (sensorTsNs > 0L) {
-                    // End-to-end latency on the Android side: sensor event -> UDP packet out.
                     TraceMarks.counter("sensor_to_udp_latency_us",
                             (android.os.SystemClock.elapsedRealtimeNanos() - sensorTsNs) / 1_000L);
                 }

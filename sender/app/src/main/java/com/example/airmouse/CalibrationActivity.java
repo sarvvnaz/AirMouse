@@ -1,353 +1,148 @@
 package com.example.airmouse;
 
 import android.app.Activity;
-import android.graphics.Typeface;
+import android.app.AlertDialog;
 import android.os.Bundle;
-import android.view.Gravity;
-import android.view.ViewGroup;
-import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
-
 import java.util.Arrays;
 import java.util.Locale;
 
-
-public class CalibrationActivity extends Activity implements SensorReader.Listener {
-    private static final int GYRO_SAMPLES = 220;
-    private static final int ACC_SAMPLES = 140;
-    private static final int MAG_MIN_SAMPLES = 250;
-    private static final float MAG_MIN_RANGE = 8.0f;
-
-    private SensorReader sensorReader;
+/** Guided advanced sensor calibration, with the original averaging algorithms. */
+public final class CalibrationActivity extends Activity implements SensorReader.Listener {
+    private static final int GYRO_COUNT = 220, ACC_COUNT = 140, MAG_MIN_COUNT = 250;
+    private static final float MAG_MIN_RANGE = 8f;
     private final CalibrationData calibration = new CalibrationData();
+    private SensorReader sensors;
+    private TextView status, gyroStatus, accelStatus, magStatus;
+    private boolean collectingGyro, collectingAcc, collectingMag;
+    private int gyroSamples, accSamples, magSamples, accAxis;
+    private boolean accPositive;
+    private final float[] gyroSum = new float[3], accSum = new float[3];
+    private final float[] magMin = new float[3], magMax = new float[3];
 
-    private TextView instructionText;
-    private TextView progressText;
-    private TextView valuesText;
-    private TextView calibrationText;
-
-    private boolean gyroCollecting = false;
-    private int gyroSamples = 0;
-    private final float[] gyroSum = new float[3];
-
-    private boolean accCollecting = false;
-    private int accAxis = 0;
-    private boolean accPositive = true;
-    private int accSamples = 0;
-    private final float[] accSum = new float[3];
-
-    private boolean magCollecting = false;
-    private int magSamples = 0;
-    private final float[] magMin = new float[]{Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
-    private final float[] magMax = new float[]{Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
-
-    private final float[] lastAcc = new float[3];
-    private final float[] lastGyro = new float[3];
-    private final float[] lastMag = new float[3];
-    private long lastUiMs = 0L;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
         calibration.load(this);
-        sensorReader = new SensorReader(this, this);
-        buildUi();
-        updateCalibrationText();
-        setInstruction("This page calibrates the raw sensors. Keep the phone still when asked. For magnetometer, rotate the phone as a big English 8 in all directions.");
-        setProgress("Ready.\n" + sensorReader.sensorSummary());
+        sensors = new SensorReader(this, this);
+        LinearLayout root = UiKit.page(this);
+        UiKit.header(this, root, "Calibration", "Only calibrate when tracking feels unstable.");
+        status = UiKit.text(this, "Ready. Keep your phone steady during each capture.", 13, UiKit.MINT, false);
+        UiKit.add(this, root, status, 20);
+
+        LinearLayout gyro = UiKit.card(this);
+        UiKit.add(this, gyro, UiKit.text(this, "01   Gyroscope", 19, UiKit.TEXT, true), 0);
+        UiKit.add(this, gyro, UiKit.text(this, "Place your phone flat on a table. Keep it completely still while we measure sensor bias.", 14, UiKit.MUTED, false), 9);
+        gyroStatus = UiKit.text(this, "Not started", 12, UiKit.MUTED, false);
+        UiKit.add(this, gyro, gyroStatus, 12);
+        UiKit.add(this, gyro, UiKit.action(this, "Calibrate gyroscope", true, this::startGyro), 14);
+        UiKit.add(this, root, gyro, 18);
+
+        LinearLayout acc = UiKit.card(this);
+        UiKit.add(this, acc, UiKit.text(this, "02   Accelerometer", 19, UiKit.TEXT, true), 0);
+        UiKit.add(this, acc, UiKit.text(this, "Advanced · Capture all six orientations. Hold each side facing upward until capture finishes.", 14, UiKit.MUTED, false), 9);
+        accelStatus = UiKit.text(this, "0 of 6 orientations captured", 12, UiKit.MINT, false);
+        UiKit.add(this, acc, accelStatus, 12);
+        String[] labels = {"Right edge up", "Left edge up", "Top edge up", "Bottom edge up", "Screen up", "Screen down"};
+        int[] axes = {0, 0, 1, 1, 2, 2};
+        boolean[] positives = {true, false, true, false, true, false};
+        for (int i = 0; i < labels.length; i++) {
+            final int axis = axes[i]; final boolean positive = positives[i];
+            UiKit.add(this, acc, UiKit.action(this, labels[i] + "  ·  Capture", false,
+                () -> startAcc(axis, positive)), 8);
+        }
+        UiKit.add(this, root, acc, 16);
+
+        LinearLayout mag = UiKit.card(this);
+        UiKit.add(this, mag, UiKit.text(this, "03   Magnetometer", 19, UiKit.TEXT, true), 0);
+        UiKit.add(this, mag, UiKit.text(this,
+            "Advanced · Move the phone in a large figure-eight, rotating through different directions. Tap Finish when done.",
+            14, UiKit.MUTED, false), 9);
+        magStatus = UiKit.text(this, "Not started", 12, UiKit.MUTED, false);
+        UiKit.add(this, mag, magStatus, 12);
+        UiKit.add(this, mag, UiKit.action(this, "Start / finish capture", false, this::toggleMag), 14);
+        UiKit.add(this, root, mag, 16);
+        UiKit.add(this, root, UiKit.action(this, "Reset calibration", false, this::confirmReset), 24);
+        UiKit.add(this, root, UiKit.text(this, "The everyday Recenter action is on the main screen. Calibration values are saved automatically.", 12, UiKit.MUTED, false), 14);
+        updateStatuses();
+    }
+    @Override protected void onResume() { super.onResume(); sensors.start(); }
+    @Override protected void onPause() {
+        super.onPause(); collectingGyro = collectingAcc = collectingMag = false; sensors.stop();
     }
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        sensorReader.start();
+    private void startGyro() {
+        collectingAcc = collectingMag = false; collectingGyro = true;
+        gyroSamples = 0; Arrays.fill(gyroSum, 0f);
+        update("Keep the phone still. Measuring gyroscope bias…");
     }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        sensorReader.stop();
-    }
-
-    private void buildUi() {
-        ScrollView scrollView = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(18));
-        scrollView.addView(root);
-
-        TextView title = new TextView(this);
-        title.setText("Air Mouse Sensor Calibration");
-        title.setTextSize(22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(title, matchWrap());
-
-        instructionText = smallText("");
-        instructionText.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(instructionText, matchWrapTop(10));
-
-        progressText = smallText("");
-        root.addView(progressText, matchWrapTop(8));
-
-        root.addView(sectionTitle("1) Gyroscope bias"));
-        root.addView(smallText("Put the phone on a stable table and do not touch it. The ideal gyro output is zero; we average its error and subtract it later."));
-        Button gyroButton = new Button(this);
-        gyroButton.setText("Start Gyroscope Calibration");
-        gyroButton.setOnClickListener(v -> startGyroCalibration());
-        root.addView(gyroButton, matchWrapTop(6));
-
-        root.addView(sectionTitle("2) Accelerometer six-position calibration"));
-        root.addView(smallText("Capture all six positions. Android axes: +X = right side, +Y = top side, +Z = screen side. The chosen side must face upward."));
-        root.addView(accRow(0, "X", "+X: right edge upward", "-X: left edge upward"));
-        root.addView(accRow(1, "Y", "+Y: top edge upward", "-Y: bottom edge upward"));
-        root.addView(accRow(2, "Z", "+Z: screen facing up", "-Z: screen facing down"));
-
-        root.addView(sectionTitle("3) Magnetometer figure-8 calibration"));
-        root.addView(smallText("Move the phone like a large English 8 and rotate it through many angles. We store min/max for each axis, then compute offset and scale."));
-        Button magButton = new Button(this);
-        magButton.setText("Start / Stop Magnetometer Calibration");
-        magButton.setOnClickListener(v -> toggleMagCalibration());
-        root.addView(magButton, matchWrapTop(6));
-
-        Button resetButton = new Button(this);
-        resetButton.setText("Reset All Calibration Values");
-        resetButton.setOnClickListener(v -> {
-            calibration.reset(this);
-            updateCalibrationText();
-            setProgress("Calibration values reset.");
-        });
-        root.addView(resetButton, matchWrapTop(12));
-
-        Button doneButton = new Button(this);
-        doneButton.setText("Back to Main Page");
-        doneButton.setOnClickListener(v -> finish());
-        root.addView(doneButton, matchWrapTop(6));
-
-        calibrationText = smallText("");
-        calibrationText.setTypeface(Typeface.MONOSPACE);
-        root.addView(calibrationText, matchWrapTop(12));
-
-        valuesText = smallText("");
-        valuesText.setTypeface(Typeface.MONOSPACE);
-        root.addView(sectionTitle("Live raw values"));
-        root.addView(valuesText, matchWrap());
-
-        setContentView(scrollView);
-    }
-
-    private LinearLayout accRow(int axis, String name, String positiveHelp, String negativeHelp) {
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        TextView help = smallText(positiveHelp + " | " + negativeHelp);
-        container.addView(help, matchWrapTop(4));
-        LinearLayout row = row();
-        Button pos = new Button(this);
-        pos.setText("Capture +" + name);
-        pos.setOnClickListener(v -> startAccCalibration(axis, true, positiveHelp));
-        Button neg = new Button(this);
-        neg.setText("Capture -" + name);
-        neg.setOnClickListener(v -> startAccCalibration(axis, false, negativeHelp));
-        row.addView(pos, weightWrap());
-        row.addView(neg, weightWrap());
-        container.addView(row, matchWrap());
-        return container;
-    }
-
-    private void startGyroCalibration() {
-        gyroCollecting = true;
-        gyroSamples = 0;
-        Arrays.fill(gyroSum, 0f);
-        setInstruction("Gyroscope calibration is running. Keep the phone completely still.");
-        setProgress("Collecting gyro samples: 0 / " + GYRO_SAMPLES);
-    }
-
-    private void startAccCalibration(int axis, boolean positive, String help) {
-        accCollecting = true;
-        accAxis = axis;
-        accPositive = positive;
-        accSamples = 0;
+    private void startAcc(int axis, boolean positive) {
+        collectingGyro = collectingMag = false; collectingAcc = true;
+        accAxis = axis; accPositive = positive; accSamples = 0;
         Arrays.fill(accSum, 0f);
-        setInstruction("Accelerometer calibration: " + help + ". Hold still until samples finish.");
-        setProgress("Collecting accelerometer samples for " + axisName(axis) + (positive ? "+" : "-") + ": 0 / " + ACC_SAMPLES);
+        update("Hold this orientation steady until capture completes…");
     }
-
-    private void toggleMagCalibration() {
-        if (!magCollecting) {
-            magCollecting = true;
-            magSamples = 0;
-            Arrays.fill(magMin, Float.POSITIVE_INFINITY);
-            Arrays.fill(magMax, Float.NEGATIVE_INFINITY);
-            setInstruction("Magnetometer calibration is running. Move phone as English 8 in all orientations, then press the button again.");
-            setProgress("Collecting magnetometer min/max values...");
+    private void toggleMag() {
+        if (!collectingMag) {
+            collectingAcc = collectingGyro = false; collectingMag = true; magSamples = 0;
+            Arrays.fill(magMin, Float.POSITIVE_INFINITY); Arrays.fill(magMax, Float.NEGATIVE_INFINITY);
+            update("Rotate the phone in a figure-eight, then tap Finish.");
         } else {
-            magCollecting = false;
-            boolean valid = magSamples >= MAG_MIN_SAMPLES;
-            StringBuilder ranges = new StringBuilder();
-            for (int i = 0; i < 3; i++) {
-                float range = magMax[i] - magMin[i];
-                ranges.append(axisName(i)).append(" range=").append(String.format(Locale.US, "%.2f", range)).append(" ");
-                if (!Float.isFinite(range) || range < MAG_MIN_RANGE) valid = false;
-            }
+            collectingMag = false;
+            boolean valid = magSamples >= MAG_MIN_COUNT;
+            for (int i=0; i<3; i++)
+                if (!Float.isFinite(magMax[i]-magMin[i]) || magMax[i]-magMin[i] < MAG_MIN_RANGE) valid = false;
             if (valid) {
                 calibration.setMagCalibration(magMin, magMax);
                 calibration.save(this);
-                updateCalibrationText();
-                setProgress("Magnetometer calibrated. " + ranges);
-            } else {
-                setProgress("Magnetometer calibration failed: not enough samples/range. Try a bigger figure-8. " + ranges);
-            }
+                update("Magnetometer calibration saved.");
+            } else update("Not enough coverage. Rotate through more angles and try again.");
+            updateStatuses();
         }
     }
-
-    @Override
-    public void onAccelerometer(float[] values, long timestampNs) {
-        System.arraycopy(values, 0, lastAcc, 0, 3);
-        if (accCollecting) {
-            for (int i = 0; i < 3; i++) accSum[i] += values[i];
-            accSamples++;
-            if (accSamples % 10 == 0) {
-                runOnUiThread(() -> setProgress("Collecting accelerometer samples: " + accSamples + " / " + ACC_SAMPLES));
-            }
-            if (accSamples >= ACC_SAMPLES) {
-                float avgAxis = accSum[accAxis] / accSamples;
-                calibration.setAccelerometerPose(accAxis, accPositive, avgAxis);
-                calibration.save(this);
-                accCollecting = false;
-                runOnUiThread(() -> {
-                    updateCalibrationText();
-                    setProgress("Accelerometer " + axisName(accAxis) + (accPositive ? "+" : "-") + " captured. Average on axis=" + String.format(Locale.US, "%.3f", avgAxis));
-                    setInstruction("Capture the remaining accelerometer positions, or continue to magnetometer calibration.");
-                });
-            }
-        }
-        maybeUpdateValues();
+    private void confirmReset() {
+        new AlertDialog.Builder(this).setTitle("Reset calibration?")
+            .setMessage("Remove saved sensor corrections? You can recalibrate later.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset", (d,w) -> { calibration.reset(this); updateStatuses(); update("Calibration reset."); })
+            .show();
     }
-
-    @Override
-    public void onGyroscope(float[] values, long timestampNs, float dtSeconds) {
-        System.arraycopy(values, 0, lastGyro, 0, 3);
-        if (gyroCollecting) {
-            for (int i = 0; i < 3; i++) gyroSum[i] += values[i];
-            gyroSamples++;
-            if (gyroSamples % 20 == 0) {
-                runOnUiThread(() -> setProgress("Collecting gyro samples: " + gyroSamples + " / " + GYRO_SAMPLES));
-            }
-            if (gyroSamples >= GYRO_SAMPLES) {
-                float[] avg = new float[3];
-                for (int i = 0; i < 3; i++) avg[i] = gyroSum[i] / gyroSamples;
-                calibration.setGyroBiasFromAverage(avg);
-                calibration.save(this);
-                gyroCollecting = false;
-                runOnUiThread(() -> {
-                    updateCalibrationText();
-                    setProgress("Gyroscope bias saved.");
-                    setInstruction("Next, calibrate accelerometer in six positions.");
-                });
-            }
-        }
-        maybeUpdateValues();
+    private void update(String s) { runOnUiThread(() -> status.setText(s)); }
+    private void updateStatuses() {
+        gyroStatus.setText(calibration.gyroCalibrated ? "✓ Calibrated" : "Not calibrated");
+        int captured = 0;
+        for (int i=0;i<3;i++) for (int j=0;j<2;j++) if (calibration.accPoseSet[i][j]) captured++;
+        accelStatus.setText(captured + " of 6 orientations captured");
+        magStatus.setText(calibration.magCalibrated ? "✓ Calibrated" : "Not calibrated");
     }
-
-    @Override
-    public void onMagnetometer(float[] values, long timestampNs) {
-        System.arraycopy(values, 0, lastMag, 0, 3);
-        if (magCollecting) {
-            magSamples++;
-            for (int i = 0; i < 3; i++) {
-                magMin[i] = Math.min(magMin[i], values[i]);
-                magMax[i] = Math.max(magMax[i], values[i]);
-            }
-            if (magSamples % 20 == 0) {
-                runOnUiThread(() -> setProgress(String.format(Locale.US,
-                        "Mag samples=%d | ranges X=%.1f Y=%.1f Z=%.1f",
-                        magSamples, magMax[0]-magMin[0], magMax[1]-magMin[1], magMax[2]-magMin[2])));
-            }
-        }
-        maybeUpdateValues();
+    @Override public void onGyroscope(float[] values, long timestampNs, float dtSeconds) {
+        if (!collectingGyro) return;
+        for (int i=0;i<3;i++) gyroSum[i] += values[i];
+        if (++gyroSamples >= GYRO_COUNT) {
+            collectingGyro = false;
+            float[] avg = new float[3];
+            for(int i=0;i<3;i++) avg[i] = gyroSum[i] / gyroSamples;
+            calibration.setGyroBiasFromAverage(avg); calibration.save(this);
+            runOnUiThread(() -> { updateStatuses(); status.setText("Gyroscope calibrated. You're ready to recenter on Home."); });
+        } else if (gyroSamples % 25 == 0) update("Gyroscope: " + gyroSamples + " / " + GYRO_COUNT + " samples");
     }
-
-    @Override
-    public void onSensorStatus(String message) {
-        runOnUiThread(() -> setProgress(message));
+    @Override public void onAccelerometer(float[] values, long timestampNs) {
+        if (!collectingAcc) return;
+        for(int i=0;i<3;i++) accSum[i] += values[i];
+        if (++accSamples >= ACC_COUNT) {
+            collectingAcc = false;
+            float avg = accSum[accAxis] / accSamples;
+            int axis = accAxis; boolean positive = accPositive;
+            calibration.setAccelerometerPose(axis, positive, avg);
+            calibration.save(this);
+            runOnUiThread(() -> { updateStatuses(); status.setText("Orientation captured. Select the next side."); });
+        } else if (accSamples % 25 == 0) update("Orientation capture: " + accSamples + " / " + ACC_COUNT);
     }
-
-    private void maybeUpdateValues() {
-        long now = System.currentTimeMillis();
-        if (now - lastUiMs < 150) return;
-        lastUiMs = now;
-        runOnUiThread(() -> valuesText.setText(String.format(Locale.US,
-                "Raw Acc:  [%8.3f %8.3f %8.3f]\n" +
-                "Raw Gyro: [%8.4f %8.4f %8.4f]\n" +
-                "Raw Mag:  [%8.2f %8.2f %8.2f]",
-                lastAcc[0], lastAcc[1], lastAcc[2],
-                lastGyro[0], lastGyro[1], lastGyro[2],
-                lastMag[0], lastMag[1], lastMag[2])));
+    @Override public void onMagnetometer(float[] values, long timestampNs) {
+        if (!collectingMag) return;
+        magSamples++;
+        for(int i=0;i<3;i++) { magMin[i]=Math.min(magMin[i],values[i]); magMax[i]=Math.max(magMax[i],values[i]); }
+        if(magSamples % 50 == 0) update(String.format(Locale.US,"Magnetometer: %d samples · rotate in every direction", magSamples));
     }
-
-    private void updateCalibrationText() {
-        if (calibrationText != null) calibrationText.setText(calibration.summary());
-    }
-
-    private void setInstruction(String text) {
-        if (instructionText != null) instructionText.setText("Instruction: " + text);
-    }
-
-    private void setProgress(String text) {
-        if (progressText != null) progressText.setText("Status: " + text);
-    }
-
-    private String axisName(int axis) {
-        return axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
-    }
-
-    private TextView sectionTitle(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(18);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(16), 0, dp(6));
-        return tv;
-    }
-
-    private TextView smallText(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(13);
-        tv.setLineSpacing(2f, 1.05f);
-        return tv;
-    }
-
-    private LinearLayout row() {
-        LinearLayout ll = new LinearLayout(this);
-        ll.setOrientation(LinearLayout.HORIZONTAL);
-        return ll;
-    }
-
-    private LinearLayout.LayoutParams matchWrap() {
-        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    }
-
-    private LinearLayout.LayoutParams matchWrapTop(int topDp) {
-        LinearLayout.LayoutParams lp = matchWrap();
-        lp.topMargin = dp(topDp);
-        return lp;
-    }
-
-    private LinearLayout.LayoutParams weightWrap() {
-        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private void toast(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-    }
+    @Override public void onSensorStatus(String message) { }
 }

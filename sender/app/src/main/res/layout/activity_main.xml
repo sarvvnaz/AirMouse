@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/am_bg"
+    android:fillViewport="true"
+    android:clipToPadding="false">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="22dp"
+        android:paddingEnd="22dp"
+        android:paddingTop="26dp"
+        android:paddingBottom="36dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingBottom="26dp">
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="AirMouse" android:textColor="@color/am_lavender" android:textSize="31sp" android:textStyle="bold" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="Move your phone. Control your cursor."
+                    android:textColor="@color/am_muted" android:textSize="12sp" android:layout_marginTop="2dp" />
+            </LinearLayout>
+            <TextView android:id="@+id/settingsButton" android:layout_width="48dp" android:layout_height="48dp"
+                android:text="⚙" android:gravity="center" android:textColor="@color/am_lavender" android:textSize="29sp"
+                android:contentDescription="Open settings" android:clickable="true" android:focusable="true" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/laptopCard" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:background="@drawable/am_card" android:padding="19dp" android:orientation="horizontal"
+            android:gravity="center_vertical" android:clickable="true" android:focusable="true">
+            <TextView android:layout_width="46dp" android:layout_height="48dp" android:text="▱"
+                android:textSize="35sp" android:gravity="center" android:textColor="@color/am_mint" />
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:layout_marginStart="10dp" android:orientation="vertical">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="Your laptop" android:textColor="@color/am_lavender" android:textSize="18sp" android:textStyle="bold" />
+                <TextView android:id="@+id/connectionStatus" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="Not configured" android:textColor="@color/am_warning" android:textSize="13sp" android:layout_marginTop="4dp" />
+            </LinearLayout>
+            <TextView android:id="@+id/changeLaptop" android:layout_width="wrap_content" android:layout_height="48dp"
+                android:gravity="center" android:text="Set up  ›" android:textColor="@color/am_muted" android:textSize="14sp"
+                android:contentDescription="Configure laptop address" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/idleState" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center"
+            android:paddingTop="46dp" android:paddingBottom="32dp">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="⌁" android:textSize="60sp" android:textColor="@color/am_mint" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="Ready when you are" android:textColor="@color/am_lavender" android:textSize="23sp"
+                android:textStyle="bold" android:layout_marginTop="4dp" />
+            <TextView android:id="@+id/idleHint" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Set up your laptop to begin." android:textColor="@color/am_muted" android:textSize="14sp"
+                android:gravity="center" android:layout_marginTop="9dp" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/motionState" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:visibility="gone" android:layout_marginTop="26dp">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="LIVE MOVEMENT" android:textColor="@color/am_muted" android:textSize="11sp"
+                android:letterSpacing="0.14" android:gravity="center" android:layout_marginBottom="12dp" />
+            <com.example.airmouse.MotionPreviewView
+                android:id="@+id/movementPreview" android:layout_width="match_parent" android:layout_height="330dp"
+                android:background="@drawable/am_preview" />
+            <TextView android:id="@+id/actionFeedback" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Current action: Move" android:gravity="center" android:textSize="14sp"
+                android:textColor="@color/am_mint" android:layout_marginTop="14dp" />
+        </LinearLayout>
+
+        <TextView android:id="@+id/startPauseButton" android:layout_width="match_parent" android:layout_height="58dp"
+            android:background="@drawable/am_button" android:text="Start controlling"
+            android:textColor="@color/am_bg" android:textStyle="bold" android:textSize="18sp"
+            android:gravity="center" android:layout_marginTop="22dp" android:clickable="true" android:focusable="true" />
+
+        <TextView android:id="@+id/recenterButton" android:layout_width="match_parent" android:layout_height="50dp"
+            android:text="Recenter" android:gravity="center" android:textColor="@color/am_muted"
+            android:textSize="15sp" android:layout_marginBottom="22dp" android:clickable="true" android:focusable="true" />
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:background="@drawable/am_card" android:padding="18dp" android:orientation="horizontal"
+            android:gravity="center_vertical">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="Sensitivity" android:textColor="@color/am_lavender" android:textSize="15sp" />
+            <SeekBar android:id="@+id/sensitivitySlider" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:layout_marginStart="10dp" android:layout_marginEnd="6dp"
+                android:max="100" android:progress="43" android:progressTint="@color/am_mint"
+                android:thumbTint="@color/am_mint" android:progressBackgroundTint="@color/am_outline" />
+            <TextView android:id="@+id/sensitivityValue" android:layout_width="43dp" android:layout_height="wrap_content"
+                android:text="43%" android:textColor="@color/am_lavender" android:textSize="13sp" android:gravity="end" />
+        </LinearLayout>
+
+        <LinearLayout android:id="@+id/advancedButton" android:layout_width="match_parent" android:layout_height="64dp"
+            android:layout_marginTop="15dp" android:background="@drawable/am_card" android:gravity="center_vertical"
+            android:paddingStart="19dp" android:paddingEnd="19dp" android:clickable="true" android:focusable="true">
+            <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                android:text="Calibration &amp; Advanced" android:textColor="@color/am_lavender" android:textSize="16sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="›" android:textSize="27sp" android:textColor="@color/am_muted" />
+        </LinearLayout>
+
+        <TextView android:id="@+id/detailStatus" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp" android:gravity="center" android:textSize="12sp"
+            android:textColor="@color/am_muted" android:text="" />
+    </LinearLayout>
+</ScrollView>

@@ -110,7 +110,6 @@ public class SensorReader implements SensorEventListener {
                     if (dt < 0f || dt > 0.2f) {
                         dt = 0f;
                     }
-                    // Actual inter-sample interval, to compare against DEFAULT_SENSOR_DELAY_US.
                     TraceMarks.counter("gyro_sample_interval_us",
                             (event.timestamp - lastGyroTimestampNs) / 1_000L);
                 }

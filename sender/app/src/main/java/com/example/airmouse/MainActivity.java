@@ -1,319 +1,321 @@
 package com.example.airmouse;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
-import android.graphics.Typeface;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.CheckBox;
-import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.ArrayList;
 
 import java.util.List;
 import java.util.Locale;
 
+/** Minimal product UI; the existing motion pipeline and UDP protocol are unchanged. */
 public class MainActivity extends Activity implements SensorReader.Listener {
-    private static final int DEFAULT_UDP_PORT = 5000;
-    private static final long UI_INTERVAL_MS = 120L;
+    private static final String PREFS = "airmouse_ui";
+    private static final int DEFAULT_PORT = 5000;
+    private static final long UI_INTERVAL_MS = 200L;
 
-    private SensorReader sensorReader;
     private final CalibrationData calibration = new CalibrationData();
     private final AirMouseController controller = new AirMouseController();
+    private SensorReader sensorReader;
     private UdpMouseClient udpClient;
+    private LaptopDiscovery discovery;
+    private boolean verified = false;
+    private int missedHeartbeats;
+    private int connectionGeneration;
+    private static final int MAX_MISSED_HEARTBEATS = 3;
+    private final android.os.Handler heartbeatHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable heartbeat = new Runnable() {
+        @Override public void run() {
+            if (verified && discovery != null) {
+                String ip = laptopIp; int port = laptopPort;
+                int generation = connectionGeneration;
+                discovery.probe(ip, port, ok -> {
+                    if (!verified || generation != connectionGeneration || isDestroyed()) return;
+                    if (ok) {
+                        missedHeartbeats = 0;
+                        return;
+                    }
+                    if (++missedHeartbeats >= MAX_MISSED_HEARTBEATS) {
+                        if (sending) stopSending();
+                        verified = false;
+                        setStatus("Laptop unreachable. Check the receiver and reconnect.");
+                        renderState();
+                    }
+                });
+            }
+            heartbeatHandler.postDelayed(this, 8000L);
+        }
+    };
+    private boolean searching = false;
+    private final List<LaptopDiscovery.Device> foundLaptops = new ArrayList<>();
+    private volatile boolean sending = false;
+    private volatile long lastUiUpdateMs = 0L;
 
-    private EditText ipEdit;
-    private EditText portEdit;
-    private TextView statusText;
-    private TextView sensorText;
-    private TextView calibrationText;
-    private TextView pendingAckText;
-    private TextView sensitivityLabel;
-    private TextView deadzoneLabel;
-    private TextView neutralPoseText;
-    private Button startStopButton;
-    private Button neutralPoseButton;
+    private String laptopIp = "";
+    private int laptopPort = DEFAULT_PORT;
+
+    private TextView connectionStatus, changeLaptop, startPauseButton, detailStatus;
+    private TextView actionFeedback, sensitivityValue, idleHint;
+    private View idleState, motionState;
     private MotionPreviewView previewView;
 
-    private boolean sending = false;
-    private long lastUiUpdateMs = 0L;
+    private final float[] lastAcc = new float[3];
+    private final float[] lastGyro = new float[3];
+    private final float[] lastMag = new float[3];
+    private String latestStatus = "Ready";
 
-    private final float[] lastRawAcc = new float[3];
-    private final float[] lastCorrectedAcc = new float[3];
-    private final float[] lastRawGyro = new float[3];
-    private final float[] lastCorrectedGyro = new float[3];
-    private final float[] lastRawMag = new float[3];
-    private final float[] lastCorrectedMag = new float[3];
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
+    @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         calibration.load(this);
         sensorReader = new SensorReader(this, this);
-        buildUi();
-        updateCalibrationText();
-        updateSensorText();
-        updateNeutralPoseText();
-        setStatus(sensorReader.hasRequiredSensors()
-                ? "Ready. Enter laptop IP, calibrate, then press Start."
-                : "Required sensors not found. Accelerometer and gyroscope are needed.");
+        discovery = new LaptopDiscovery();
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        laptopIp = sp.getString("laptop_ip", "");
+        laptopPort = sp.getInt("laptop_port", DEFAULT_PORT);
+        setContentView(R.layout.activity_main);
+        wireUi();
+        renderState();
+        if (!sensorReader.hasRequiredSensors()) setStatus("Accelerometer and gyroscope required");
+        else setStatus("On your laptop, run the AirMouse receiver. Use the same Wi-Fi network.");
+        scanLaptops(false);
+        heartbeatHandler.postDelayed(heartbeat, 8000L);
     }
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        calibration.load(this);
-        updateCalibrationText();
-        sensorReader.start();
-    }
+    private void wireUi() {
+        connectionStatus = findViewById(R.id.connectionStatus);
+        changeLaptop = findViewById(R.id.changeLaptop);
+        startPauseButton = findViewById(R.id.startPauseButton);
+        detailStatus = findViewById(R.id.detailStatus);
+        actionFeedback = findViewById(R.id.actionFeedback);
+        sensitivityValue = findViewById(R.id.sensitivityValue);
+        idleHint = findViewById(R.id.idleHint);
+        idleState = findViewById(R.id.idleState);
+        motionState = findViewById(R.id.motionState);
+        previewView = findViewById(R.id.movementPreview);
 
-    @Override
-    protected void onPause() {
-        super.onPause();
-        if (sending) stopSending();
-        else sensorReader.stop();
-    }
+        findViewById(R.id.laptopCard).setOnClickListener(v -> openConnection());
+        findViewById(R.id.settingsButton).setOnClickListener(v -> openSettings());
+        findViewById(R.id.advancedButton).setOnClickListener(v -> openSettings());
+        startPauseButton.setOnClickListener(v -> {
+            if (sending) stopSending(); else startSending();
+        });
+        findViewById(R.id.recenterButton).setOnClickListener(v -> recenter());
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        closeUdp();
-    }
-
-    private void buildUi() {
-        ScrollView scrollView = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(18));
-        scrollView.addView(root);
-
-        TextView title = new TextView(this);
-        title.setText("Air Mouse - Android Sender");
-        title.setTextSize(22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(title, matchWrap());
-
-        TextView protocol = smallText("UDP + UTF-8 JSON | move has no ACK | click/scroll retry until ACK | default port 5000");
-        protocol.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(protocol, matchWrapTop(4));
-
-        root.addView(sectionTitle("Connection"));
-        root.addView(label("Laptop IP"));
-        ipEdit = new EditText(this);
-        ipEdit.setHint("Example: 192.168.1.23");
-        ipEdit.setSingleLine(true);
-        ipEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        root.addView(ipEdit, matchWrap());
-
-        root.addView(label("Port"));
-        portEdit = new EditText(this);
-        portEdit.setSingleLine(true);
-        portEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
-        portEdit.setText(String.valueOf(DEFAULT_UDP_PORT));
-        root.addView(portEdit, matchWrap());
-
-        root.addView(sectionTitle("Neutral Pose (hold grip)"));
-        root.addView(smallText("Hold the phone exactly how you want to use it as an air mouse " +
-                "(e.g. screen facing you, perpendicular to the keyboard) and tap the button below. " +
-                "This fixes the up/down drift that happens when the phone is turned to face different directions."));
-        neutralPoseButton = new Button(this);
-        neutralPoseButton.setText("Set Neutral Pose");
-        neutralPoseButton.setOnClickListener(v -> setNeutralPose());
-        root.addView(neutralPoseButton, matchWrapTop(6));
-        neutralPoseText = smallText("");
-        neutralPoseText.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(neutralPoseText, matchWrapTop(4));
-
-        startStopButton = new Button(this);
-        startStopButton.setText("Start Sending");
-        startStopButton.setOnClickListener(v -> { if (sending) stopSending(); else startSending(); });
-        root.addView(startStopButton, matchWrapTop(10));
-
-        LinearLayout testRow = row();
-        Button testClick = new Button(this);
-        testClick.setText("Test Click");
-        testClick.setOnClickListener(v -> sendTestClick());
-        Button testUp = new Button(this);
-        testUp.setText("Test Scroll Up");
-        testUp.setOnClickListener(v -> sendTestScroll(controller.getConfig().scrollAmount));
-        Button testDown = new Button(this);
-        testDown.setText("Test Scroll Down");
-        testDown.setOnClickListener(v -> sendTestScroll(-controller.getConfig().scrollAmount));
-        testRow.addView(testClick, weightWrap());
-        testRow.addView(testUp, weightWrap());
-        testRow.addView(testDown, weightWrap());
-        root.addView(testRow, matchWrapTop(4));
-
-        pendingAckText = smallText("Pending ACK: 0");
-        root.addView(pendingAckText, matchWrapTop(4));
-
-        previewView = new MotionPreviewView(this);
-        root.addView(previewView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
-
-        root.addView(sectionTitle("Movement Settings"));
-        sensitivityLabel = smallText("");
-        root.addView(sensitivityLabel, matchWrap());
-        SeekBar sensitivityBar = new SeekBar(this);
-        sensitivityBar.setMax(2800);
-        sensitivityBar.setProgress((int) controller.getConfig().pointerSensitivity);
-        sensitivityBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                controller.getConfig().pointerSensitivity = Math.max(200f, progress);
-                updateSettingLabels();
+        SeekBar sensitivity = findViewById(R.id.sensitivitySlider);
+        int saved = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("sensitivity_pct", 43);
+        sensitivity.setProgress(saved);
+        applySensitivity(saved);
+        sensitivity.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
+                applySensitivity(progress);
+                if (user) getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("sensitivity_pct", progress).apply();
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
         });
-        root.addView(sensitivityBar, matchWrap());
-
-        deadzoneLabel = smallText("");
-        root.addView(deadzoneLabel, matchWrapTop(6));
-        SeekBar deadzoneBar = new SeekBar(this);
-        deadzoneBar.setMax(30); 
-        deadzoneBar.setProgress(7);
-        deadzoneBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                controller.getConfig().moveDeadZoneRad = progress / 10000f;
-                updateSettingLabels();
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        root.addView(deadzoneBar, matchWrap());
-
-        LinearLayout switches1 = row();
-        switches1.addView(checkBox("Invert X", controller.getConfig().invertX, (b, checked) -> controller.getConfig().invertX = checked), weightWrap());
-        switches1.addView(checkBox("Invert Y", controller.getConfig().invertY, (b, checked) -> controller.getConfig().invertY = checked), weightWrap());
-        root.addView(switches1, matchWrap());
-
-        LinearLayout switches2 = row();
-        switches2.addView(checkBox("Invert Scroll", controller.getConfig().invertScroll, (b, checked) -> controller.getConfig().invertScroll = checked), weightWrap());
-        switches2.addView(checkBox("Invert Click", controller.getConfig().invertClick, (b, checked) -> controller.getConfig().invertClick = checked), weightWrap());
-        root.addView(switches2, matchWrap());
-
-        CheckBox fusion = checkBox("Use complementary fusion (gyro + accel + magnetometer)", controller.getConfig().useComplementaryFusion,
-                (b, checked) -> controller.getConfig().useComplementaryFusion = checked);
-        root.addView(fusion, matchWrap());
-
-        Button centerButton = new Button(this);
-        centerButton.setText("Center Preview Square");
-        centerButton.setOnClickListener(v -> previewView.resetCursor());
-        root.addView(centerButton, matchWrapTop(4));
-        updateSettingLabels();
-
-        root.addView(sectionTitle("Calibration"));
-        Button calibrationButton = new Button(this);
-        calibrationButton.setText("Open Calibration Page");
-        calibrationButton.setOnClickListener(v -> startActivity(new Intent(this, CalibrationActivity.class)));
-        root.addView(calibrationButton, matchWrap());
-
-        Button reloadCalButton = new Button(this);
-        reloadCalButton.setText("Reload Calibration Values");
-        reloadCalButton.setOnClickListener(v -> {
-            calibration.load(this);
-            controller.resetRuntimeState();
-            updateCalibrationText();
-            updateNeutralPoseText();
-            setStatus("Calibration reloaded. Set neutral pose again before sending.");
-        });
-        root.addView(reloadCalButton, matchWrapTop(4));
-
-        calibrationText = smallText("");
-        calibrationText.setTypeface(Typeface.MONOSPACE);
-        root.addView(calibrationText, matchWrapTop(8));
-
-        root.addView(sectionTitle("Debug Sensor Values"));
-        sensorText = smallText("");
-        sensorText.setTypeface(Typeface.MONOSPACE);
-        root.addView(sensorText, matchWrap());
-
-        statusText = smallText("");
-        statusText.setPadding(0, dp(10), 0, 0);
-        root.addView(statusText, matchWrap());
-
-        setContentView(scrollView);
     }
 
-    private void setNeutralPose() {
-        boolean ok = controller.setNeutralPose();
-        if (ok) {
-            previewView.resetCursor();
-            updateNeutralPoseText();
-            setStatus("Neutral pose set. Hold this grip as your 'center' from now on.");
-            toast("Neutral pose set.");
+    private void applySensitivity(int progress) {
+        // Preserve original 1300 px/rad at the default setting (43%).
+        controller.getConfig().pointerSensitivity = 200f + 25.58f * progress;
+        if (sensitivityValue != null) sensitivityValue.setText(progress + "%");
+    }
+
+    private void renderState() {
+        boolean hasAddress = !laptopIp.trim().isEmpty();
+        if (verified) {
+            connectionStatus.setText("●  " + (sending ? "Controlling" : "Connected") + " · " + laptopIp);
+            connectionStatus.setTextColor(0xFF83EBC9);
+        } else if (searching) {
+            connectionStatus.setText("●  Searching local Wi-Fi…");
+            connectionStatus.setTextColor(0xFFAAA9C4);
         } else {
-            setStatus("Could not set neutral pose yet - waiting for sensor data. Try again in a second.");
-            toast("Sensors not ready yet, try again.");
+            connectionStatus.setText("●  No laptop connected");
+            connectionStatus.setTextColor(0xFFFFAFAD);
         }
+        changeLaptop.setText(verified ? "Change  ›" : "Find  ›");
+        startPauseButton.setText(sending ? "Ⅱ   Pause" : "▶   Start controlling");
+        idleState.setVisibility(sending ? View.GONE : View.VISIBLE);
+        motionState.setVisibility(sending ? View.VISIBLE : View.GONE);
+        idleHint.setText(!verified ? "Run the AirMouse receiver on your laptop, then tap Find." :
+            "Hold your phone comfortably, then tap Start.");
+    }
+
+    private static final int CONNECT_REQUEST = 101;
+    private void openConnection() {
+        if (sending) { toast("Pause control before changing laptops"); return; }
+        startActivityForResult(new Intent(this, ConnectionActivity.class), CONNECT_REQUEST);
+    }
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CONNECT_REQUEST && resultCode == RESULT_OK && data != null) {
+            laptopIp = data.getStringExtra("laptop_ip");
+            laptopPort = data.getIntExtra("laptop_port", DEFAULT_PORT);
+            verified = true;
+            searching = false;
+            setStatus("Laptop verified. Hold your phone and tap Start.");
+            renderState();
+        }
+    }
+
+    private void scanLaptops(boolean showResults) {
+        if (sending) { toast("Pause control before switching laptops"); return; }
+        if (showResults) { openConnection(); return; }
+        if (searching) return;
+        searching = true;
+        renderState();
+        setStatus("Looking for the AirMouse receiver on local Wi-Fi…");
+        discovery.scan(devices -> runOnUiThread(() -> {
+            searching = false;
+            foundLaptops.clear();
+            foundLaptops.addAll(devices);
+            // Reconnect only to the previously verified target if it is advertised again.
+            LaptopDiscovery.Device saved = null;
+            for (LaptopDiscovery.Device d : devices) {
+                if (d.address.equals(laptopIp) && d.port == laptopPort) { saved = d; break; }
+            }
+            if (saved != null && !verified) verifyLaptop(saved.address, saved.port, false);
+            if (showResults) showDiscoveryDialog();
+            else if (devices.isEmpty() && !verified)
+                setStatus("No laptop found. Start receiver.py on your laptop and use the same Wi-Fi.");
+            renderState();
+        }));
+    }
+
+    private void showDiscoveryDialog() {
+        ArrayList<String> items = new ArrayList<>();
+        for (LaptopDiscovery.Device d : foundLaptops) items.add(d.name + "  ·  " + d.address);
+        items.add("Scan again");
+        items.add("Enter IP manually (advanced)");
+        new AlertDialog.Builder(this)
+            .setTitle("Find your laptop")
+            .setMessage(foundLaptops.isEmpty()
+                ? "No receiver found yet. On your laptop, start receiver.py, then connect both devices to the same Wi-Fi network. You can rescan below."
+                : "Choose the laptop running AirMouse receiver:")
+            .setItems(items.toArray(new String[0]), (d, which) -> {
+                if (which < foundLaptops.size()) {
+                    LaptopDiscovery.Device device = foundLaptops.get(which);
+                    verifyLaptop(device.address, device.port, true);
+                } else if (which == foundLaptops.size()) scanLaptops(true);
+                else showLaptopDialog();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void verifyLaptop(String ip, int port, boolean notifyUser) {
+        int generation = ++connectionGeneration;
+        missedHeartbeats = 0;
+        setStatus("Checking receiver on " + ip + "…");
+        discovery.probe(ip, port, reachable -> runOnUiThread(() -> {
+            if (generation != connectionGeneration || isDestroyed()) return;
+            if (reachable) {
+                laptopIp = ip;
+                laptopPort = port;
+                verified = true;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString("laptop_ip", ip).putInt("laptop_port", port).apply();
+                setStatus("Laptop verified. Hold your phone and tap Start controlling.");
+                if (notifyUser) toast("Laptop connected");
+            } else {
+                verified = false;
+                setStatus("Could not reach AirMouse receiver. Check its firewall and Wi-Fi.");
+                if (notifyUser) toast("Laptop did not respond");
+            }
+            renderState();
+        }));
+    }
+
+    private void showLaptopDialog() {
+        if (sending) { toast("Pause control before changing laptops."); return; }
+        LinearLayout box = dialogColumn();
+        TextView help = dialogText("Advanced: enter the laptop IP if automatic discovery does not work. First run receiver.py on the laptop; both devices need the same local network.");
+        box.addView(help);
+        EditText ip = new EditText(this);
+        ip.setSingleLine(true);
+        ip.setHint("192.168.1.100");
+        ip.setText(laptopIp);
+        ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(ip);
+        EditText port = new EditText(this);
+        port.setSingleLine(true);
+        port.setText(String.valueOf(laptopPort));
+        port.setInputType(InputType.TYPE_CLASS_NUMBER);
+        box.addView(port);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Connect to laptop")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create();
+        dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b -> {
+            String candidate = ip.getText().toString().trim();
+            int p;
+            try { p = Integer.parseInt(port.getText().toString().trim()); }
+            catch (NumberFormatException ex) { port.setError("Enter a valid port"); return; }
+            if (candidate.isEmpty()) { ip.setError("Enter the laptop IP address"); return; }
+            if (p < 1 || p > 65535) { port.setError("Port must be 1–65535"); return; }
+            dialog.dismiss();
+            verifyLaptop(candidate, p, true);
+        }));
+        dialog.show();
+    }
+
+    private void recenter() {
+        boolean ok = controller.setNeutralPose();
+        if (!ok) {
+            toast("Orientation not ready. Try again in a moment.");
+            return;
+        }
+        previewView.resetCursor();
+        setAction("Centered");
+        toast("Center position set");
     }
 
     private void startSending() {
-        if (!sensorReader.hasRequiredSensors()) {
-            toast("Accelerometer or gyroscope not found.");
+        if (!sensorReader.hasRequiredSensors()) { toast("Required motion sensors unavailable"); return; }
+        if (!verified) { openConnection(); return; }
+        // Center automatically at Start, so there isn't a separate required setup button.
+        if (!controller.setNeutralPose()) {
+            toast("Hold your phone steady and try again (orientation not ready)");
             return;
         }
-        if (!controller.hasNeutralPose()) {
-            toast("Set the neutral pose first (hold your grip and tap 'Set Neutral Pose').");
-            return;
-        }
-        String ip = ipEdit.getText().toString().trim();
-        if (ip.isEmpty()) {
-            toast("Enter laptop IP first.");
-            return;
-        }
-        int port;
         try {
-            port = Integer.parseInt(portEdit.getText().toString().trim());
+            closeUdp();
+            udpClient = new UdpMouseClient(laptopIp, laptopPort,
+                message -> runOnUiThread(() -> setStatus(message)));
+            sensorReader.start();
+            sending = true;
+            previewView.resetCursor();
+            setAction("Move");
+            setStatus("Controlling laptop. Pause to switch devices.");
+            renderState();
         } catch (Exception ex) {
-            toast("Invalid port.");
-            return;
+            closeUdp();
+            setStatus("Could not start: " + ex.getMessage());
+            toast("Start failed: " + ex.getMessage());
         }
-        closeUdp();
-        setStatus("Connecting to " + ip + ":" + port + "...");
-        new Thread(() -> {
-            UdpMouseClient client;
-            Exception failure = null;
-            try {
-                client = new UdpMouseClient(ip, port, msg -> runOnUiThread(() -> setStatus(msg)));
-            } catch (Exception ex) {
-                client = null;
-                failure = ex;
-            }
-            UdpMouseClient finalClient = client;
-            Exception finalFailure = failure;
-            runOnUiThread(() -> {
-                if (finalFailure != null) {
-                    setStatus("Could not start: " + finalFailure.getMessage());
-                    toast("Start error: " + finalFailure.getMessage());
-                    return;
-                }
-                udpClient = finalClient;
-                calibration.load(this);
-                sensorReader.start();
-                sending = true;
-                startStopButton.setText("Stop Sending");
-                setStatus("Sending to " + ip + ":" + port);
-            });
-        }).start();
     }
 
     private void stopSending() {
         sending = false;
-        sensorReader.start(); 
         closeUdp();
-        startStopButton.setText("Start Sending");
-        pendingAckText.setText("Pending ACK: 0");
-        setStatus("Stopped.");
+        setStatus("Paused");
+        renderState();
     }
 
     private void closeUdp() {
@@ -323,228 +325,155 @@ public class MainActivity extends Activity implements SensorReader.Listener {
         }
     }
 
-    private boolean ensureUdpForTest() {
-        if (udpClient != null) return true;
-        String ip = ipEdit.getText().toString().trim();
-        if (ip.isEmpty()) {
-            toast("Enter laptop IP first.");
-            return false;
-        }
-        int port;
-        try {
-            port = Integer.parseInt(portEdit.getText().toString().trim());
-        } catch (Exception ex) {
-            toast("Invalid port.");
-            return false;
-        }
-        try {
-            udpClient = new UdpMouseClient(ip, port, msg -> runOnUiThread(() -> setStatus(msg)));
-            return true;
-        } catch (Exception ex) {
-            toast("UDP error: " + ex.getMessage());
-            return false;
-        }
+    private void openSettings() {
+        if (sending) stopSending();
+        startActivity(new Intent(this, SettingsActivity.class));
     }
 
-    private void sendTestClick() {
-        if (!ensureUdpForTest()) return;
-        udpClient.sendClick();
-        previewView.showClick();
-        updatePendingAckText();
+    private void showAdvancedMenu() {
+        String[] options = {"Sensor calibration", "Live diagnostics", "Gesture tests", "Motion settings", "Find laptop", "Manual IP (advanced)"};
+        new AlertDialog.Builder(this).setTitle("Settings & diagnostics")
+            .setItems(options, (d, which) -> {
+                switch (which) {
+                    case 0: startActivity(new Intent(this, CalibrationActivity.class)); break;
+                    case 1: showDiagnostics(); break;
+                    case 2: showGestureTests(); break;
+                    case 3: showMotionSettings(); break;
+                    case 4: scanLaptops(true); break;
+                    default: showLaptopDialog(); break;
+                }
+            }).setNegativeButton("Close", null).show();
     }
 
-    private void sendTestScroll(int amount) {
-        if (!ensureUdpForTest()) return;
-        udpClient.sendScroll(amount);
-        previewView.showScroll(amount);
-        updatePendingAckText();
+    private void showDiagnostics() {
+        String detail = String.format(Locale.US,
+            "ACC  [%.3f, %.3f, %.3f]\nGYRO [%.3f, %.3f, %.3f]\nMAG  [%.3f, %.3f, %.3f]\n\n" +
+            "Sensor types:\n%s\n\nPending ACK: %d\n\nCalibration:\n%s\n\nStatus: %s",
+            lastAcc[0], lastAcc[1], lastAcc[2], lastGyro[0], lastGyro[1], lastGyro[2],
+            lastMag[0], lastMag[1], lastMag[2], sensorReader.sensorSummary(),
+            udpClient == null ? 0 : udpClient.getPendingCount(), calibration.summary(), latestStatus);
+        new AlertDialog.Builder(this).setTitle("Diagnostics (snapshot)")
+            .setMessage(detail).setPositiveButton("Close", null).show();
     }
 
-    @Override
-    public void onAccelerometer(float[] values, long timestampNs) {
-        System.arraycopy(values, 0, lastRawAcc, 0, 3);
-        float[] corrected = calibration.correctAcc(values);
-        System.arraycopy(corrected, 0, lastCorrectedAcc, 0, 3);
-        controller.updateAccelerometer(corrected);
-        maybeUpdateUi();
+    private void showGestureTests() {
+        String[] actions = {"Test click", "Test scroll up", "Test scroll down"};
+        new AlertDialog.Builder(this).setTitle("Gesture tests")
+            .setItems(actions, (d, which) -> {
+                if (!sending || udpClient == null) { toast("Start controlling first"); return; }
+                if (which == 0) { udpClient.sendClick(); previewView.showClick(); setAction("Click"); }
+                else {
+                    int amount = controller.getConfig().scrollAmount * (which == 1 ? 1 : -1);
+                    udpClient.sendScroll(amount); previewView.showScroll(amount);
+                    setAction(which == 1 ? "Scroll up" : "Scroll down");
+                }
+            }).setNegativeButton("Close", null).show();
     }
 
-    @Override
-    public void onGyroscope(float[] values, long timestampNs, float dtSeconds) {
-        System.arraycopy(values, 0, lastRawGyro, 0, 3);
-        float[] corrected = calibration.correctGyro(values);
-        System.arraycopy(corrected, 0, lastCorrectedGyro, 0, 3);
-        if (!sending || udpClient == null) {
-            maybeUpdateUi();
-            return;
-        }
-
-        List<AirMouseController.Event> events = controller.updateGyroscope(corrected, dtSeconds);
-        for (AirMouseController.Event event : events) {
-            if (event instanceof AirMouseController.Event.Move) {
-                AirMouseController.Event.Move move = (AirMouseController.Event.Move) event;
-                // Cursor delta magnitude (x10 for sub-pixel resolution); separates
-                // slow vs sudden movement phases inside a single trace.
-                TraceMarks.counter("cursor_delta_x10",
-                        Math.round(Math.hypot(move.dx, move.dy) * 10.0));
-                udpClient.sendMove(move.dx, move.dy, timestampNs);
-                runOnUiThread(() -> previewView.addMovement(move.dx, move.dy));
-            } else if (event instanceof AirMouseController.Event.Click) {
-                TraceMarks.event("gesture_click_detected");
-                udpClient.sendClick();
-                runOnUiThread(() -> previewView.showClick());
-            } else if (event instanceof AirMouseController.Event.Scroll) {
-                int amount = ((AirMouseController.Event.Scroll) event).amount;
-                TraceMarks.event("gesture_scroll_detected");
-                udpClient.sendScroll(amount);
-                runOnUiThread(() -> previewView.showScroll(amount));
-            }
-        }
-        maybeUpdateUi();
+    private void showMotionSettings() {
+        LinearLayout box = dialogColumn();
+        AirMouseController.Config c = controller.getConfig();
+        CheckBox invertX = checkbox("Invert horizontal direction", c.invertX);
+        CheckBox invertY = checkbox("Invert vertical direction", c.invertY);
+        CheckBox invertClick = checkbox("Invert click gesture", c.invertClick);
+        CheckBox invertScroll = checkbox("Invert scroll direction", c.invertScroll);
+        CheckBox fusion = checkbox("Complementary sensor fusion", c.useComplementaryFusion);
+        box.addView(invertX); box.addView(invertY); box.addView(invertClick);
+        box.addView(invertScroll); box.addView(fusion);
+        new AlertDialog.Builder(this).setTitle("Motion settings").setView(box)
+            .setNegativeButton("Cancel", null).setPositiveButton("Apply", (d, w) -> {
+                c.invertX = invertX.isChecked(); c.invertY = invertY.isChecked();
+                c.invertClick = invertClick.isChecked(); c.invertScroll = invertScroll.isChecked();
+                c.useComplementaryFusion = fusion.isChecked();
+            }).show();
     }
 
-    @Override
-    public void onMagnetometer(float[] values, long timestampNs) {
-        System.arraycopy(values, 0, lastRawMag, 0, 3);
-        float[] corrected = calibration.correctMag(values);
-        System.arraycopy(corrected, 0, lastCorrectedMag, 0, 3);
-        controller.updateMagnetometer(corrected);
-        maybeUpdateUi();
-    }
-
-    @Override
-    public void onSensorStatus(String message) {
-        runOnUiThread(() -> setStatus(message));
-    }
-
-    private void maybeUpdateUi() {
-        long now = System.currentTimeMillis();
-        if (now - lastUiUpdateMs < UI_INTERVAL_MS) return;
-        lastUiUpdateMs = now;
-        runOnUiThread(this::updateSensorText);
-    }
-
-    private void updateSensorText() {
-        float[] filteredGyro = controller.getFilteredGyroCopy();
-        float[] linear = controller.getLinearAccelCopy();
-        float[] gravity = controller.getGravityCopy();
-        float[] orientation = controller.getFusedOrientationCopy();
-        String text = String.format(Locale.US,
-                "Raw Acc:       [%7.3f %7.3f %7.3f]\n" +
-                        "Corrected Acc: [%7.3f %7.3f %7.3f]\n" +
-                        "Gravity LPF:   [%7.3f %7.3f %7.3f]\n" +
-                        "Linear Acc HPF:[%7.3f %7.3f %7.3f]\n\n" +
-                        "Raw Gyro:      [%7.3f %7.3f %7.3f]\n" +
-                        "Corrected Gyro:[%7.3f %7.3f %7.3f]\n" +
-                        "Filtered Gyro: [%7.3f %7.3f %7.3f]\n\n" +
-                        "Raw Mag:       [%7.3f %7.3f %7.3f]\n" +
-                        "Corrected Mag: [%7.3f %7.3f %7.3f]\n\n" +
-                        "Orientation (relative to neutral pose):\n  yaw=%.3f pitch=%.3f roll=%.3f\n\n" +
-                        "Sensors used:\n%s",
-                lastRawAcc[0], lastRawAcc[1], lastRawAcc[2],
-                lastCorrectedAcc[0], lastCorrectedAcc[1], lastCorrectedAcc[2],
-                gravity[0], gravity[1], gravity[2],
-                linear[0], linear[1], linear[2],
-                lastRawGyro[0], lastRawGyro[1], lastRawGyro[2],
-                lastCorrectedGyro[0], lastCorrectedGyro[1], lastCorrectedGyro[2],
-                filteredGyro[0], filteredGyro[1], filteredGyro[2],
-                lastRawMag[0], lastRawMag[1], lastRawMag[2],
-                lastCorrectedMag[0], lastCorrectedMag[1], lastCorrectedMag[2],
-                orientation[0], orientation[1], orientation[2],
-                sensorReader.sensorSummary());
-        sensorText.setText(text);
-        updatePendingAckText();
-    }
-
-    private void updatePendingAckText() {
-        pendingAckText.setText("Pending ACK: " + (udpClient == null ? 0 : udpClient.getPendingCount()));
-    }
-
-    private void updateCalibrationText() {
-        if (calibrationText != null) calibrationText.setText(calibration.summary());
-    }
-
-    private void updateNeutralPoseText() {
-        if (neutralPoseText != null) {
-            neutralPoseText.setText(controller.hasNeutralPose()
-                    ? "Neutral pose: SET"
-                    : "Neutral pose: NOT SET (required before Start Sending)");
-        }
-    }
-
-    private void updateSettingLabels() {
-        if (sensitivityLabel != null) {
-            sensitivityLabel.setText(String.format(Locale.US, "Sensitivity: %.0f px/rad", controller.getConfig().pointerSensitivity));
-        }
-        if (deadzoneLabel != null) {
-            deadzoneLabel.setText(String.format(Locale.US, "Move dead-zone: %.4f rad", controller.getConfig().moveDeadZoneRad));
-        }
-    }
-
-    private void setStatus(String message) {
-        if (statusText != null) statusText.setText("Status: " + message);
-    }
-
-    private void toast(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-    }
-
-    private TextView label(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(14);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(8), 0, dp(2));
-        return tv;
-    }
-
-    private TextView sectionTitle(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(18);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(16), 0, dp(6));
-        return tv;
-    }
-
-    private TextView smallText(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(13);
-        tv.setLineSpacing(2f, 1.05f);
-        return tv;
-    }
-
-    private CheckBox checkBox(String text, boolean checked, CompoundButton.OnCheckedChangeListener listener) {
-        CheckBox cb = new CheckBox(this);
-        cb.setText(text);
-        cb.setChecked(checked);
-        cb.setOnCheckedChangeListener(listener);
-        return cb;
-    }
-
-    private LinearLayout row() {
+    private LinearLayout dialogColumn() {
         LinearLayout ll = new LinearLayout(this);
-        ll.setOrientation(LinearLayout.HORIZONTAL);
-        ll.setGravity(Gravity.CENTER_VERTICAL);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setPadding(dp(24), dp(10), dp(24), dp(6));
         return ll;
     }
-
-    private LinearLayout.LayoutParams matchWrap() {
-        return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    private TextView dialogText(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(13);
+        t.setPadding(0, 0, 0, dp(8));
+        return t;
+    }
+    private CheckBox checkbox(String text, boolean checked) {
+        CheckBox b = new CheckBox(this); b.setText(text); b.setChecked(checked); return b;
+    }
+    private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + 0.5f); }
+    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+    private void setAction(String action) {
+        if (actionFeedback != null) actionFeedback.setText("Current action: " + action);
+    }
+    private void setStatus(String message) {
+        latestStatus = message;
+        if (detailStatus != null) detailStatus.setText(message);
     }
 
-    private LinearLayout.LayoutParams matchWrapTop(int topDp) {
-        LinearLayout.LayoutParams lp = matchWrap();
-        lp.topMargin = dp(topDp);
-        return lp;
+    @Override protected void onResume() {
+        super.onResume();
+        calibration.load(this);
+        // Calibration screen can modify stored bias while main screen is paused.
+        controller.resetRuntimeState();
+        controller.clearNeutralPose();
+        android.content.SharedPreferences motion = getSharedPreferences("airmouse_motion", MODE_PRIVATE);
+        AirMouseController.Config cfg = controller.getConfig();
+        cfg.invertX = motion.getBoolean("invertX", false);
+        cfg.invertY = motion.getBoolean("invertY", true);
+        cfg.invertClick = motion.getBoolean("invertClick", false);
+        cfg.invertScroll = motion.getBoolean("invertScroll", false);
+        cfg.useComplementaryFusion = motion.getBoolean("fusion", true);
+        sensorReader.start();
+        renderState();
+    }
+    @Override protected void onPause() {
+        super.onPause();
+        if (sending) stopSending();
+        sensorReader.stop();
+    }
+    @Override protected void onDestroy() {
+        heartbeatHandler.removeCallbacks(heartbeat);
+        closeUdp();
+        if (discovery != null) discovery.close();
+        super.onDestroy();
     }
 
-    private LinearLayout.LayoutParams weightWrap() {
-        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+    @Override public void onAccelerometer(float[] values, long timestampNs) {
+        System.arraycopy(values, 0, lastAcc, 0, 3);
+        controller.updateAccelerometer(calibration.correctAcc(values));
     }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+    @Override public void onMagnetometer(float[] values, long timestampNs) {
+        System.arraycopy(values, 0, lastMag, 0, 3);
+        controller.updateMagnetometer(calibration.correctMag(values));
+    }
+    @Override public void onGyroscope(float[] values, long timestampNs, float dtSeconds) {
+        System.arraycopy(values, 0, lastGyro, 0, 3);
+        if (!sending || udpClient == null) return;
+        List<AirMouseController.Event> events = controller.updateGyroscope(calibration.correctGyro(values), dtSeconds);
+        for (AirMouseController.Event event : events) {
+            if (event instanceof AirMouseController.Event.Move) {
+                AirMouseController.Event.Move m = (AirMouseController.Event.Move) event;
+                udpClient.sendMove(m.dx, m.dy, timestampNs);
+                runOnUiThread(() -> { previewView.addMovement(m.dx, m.dy); setAction("Move"); });
+            } else if (event instanceof AirMouseController.Event.Click) {
+                udpClient.sendClick();
+                runOnUiThread(() -> { previewView.showClick(); setAction("Click"); });
+            } else if (event instanceof AirMouseController.Event.Scroll) {
+                int amount = ((AirMouseController.Event.Scroll) event).amount;
+                udpClient.sendScroll(amount);
+                runOnUiThread(() -> {
+                    previewView.showScroll(amount);
+                    setAction(amount < 0 ? "Scroll down" : "Scroll up");
+                });
+            }
+        }
+    }
+    @Override public void onSensorStatus(String message) {
+        // Keep per-sensor status chatter out of the primary screen.
+        latestStatus = message;
     }
 }

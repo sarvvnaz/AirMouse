@@ -129,17 +129,3 @@ The supplied source archive contains the Android sender, Python receiver, Gradle
 ## 10. Scope of the evidence
 
 The project report and Perfetto analysis support claims about the implemented sensor pipeline, the gesture design, and measured Android-side timing in one captured run. The supplied material does not establish medical tremor detection, accessibility outcomes, comparative filter superiority, or general performance across devices. A future personal extension could explore calibration and filtering for steadier cursor control, then measure cursor jitter and responsiveness in repeatable tasks. That extension should be described separately from the four-person course implementation and evaluated with its own data.
-
-## Screenshots
-
-These screenshots are from the submitted project report. They show an earlier version of the app, so the interface may look different from the version we add later.
-
-| Main screen | Connection setup |
-| --- | --- |
-| ![AirMouse movement controls and preview](media/report-main-screen.png) | ![AirMouse connection setup](media/report-connection-screen.png) |
-
-| Sensor calibration | Magnetometer calibration |
-| --- | --- |
-| ![Sensor calibration steps](media/report-calibration-screen.png) | ![Magnetometer calibration screen](media/report-magnetometer-screen.png) |
-
-
