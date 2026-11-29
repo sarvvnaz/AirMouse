@@ -136,10 +136,10 @@ These screenshots are from the submitted project report. They show an earlier ve
 
 | Main screen | Connection setup |
 | --- | --- |
-| ![AirMouse movement controls and preview](docs/media/report-main-screen.png) | ![AirMouse connection setup](docs/media/report-connection-screen.png) |
+| ![AirMouse movement controls and preview](media/report-main-screen.png) | ![AirMouse connection setup](media/report-connection-screen.png) |
 
 | Sensor calibration | Magnetometer calibration |
 | --- | --- |
-| ![Sensor calibration steps](docs/media/report-calibration-screen.png) | ![Magnetometer calibration screen](docs/media/report-magnetometer-screen.png) |
+| ![Sensor calibration steps](media/report-calibration-screen.png) | ![Magnetometer calibration screen](media/report-magnetometer-screen.png) |
 
 
