@@ -1,20 +1,20 @@
-# AirMouse: implementation and performance report
+# AirMouse · From sensor prototype to a simpler pointing app
 
-## Project summary
+The first AirMouse prototype used an Android phone to control a laptop cursor over Wi-Fi. The redesign focuses on the steps a person has to take before they can point at anything: finding the laptop, choosing a comfortable grip, and knowing whether control is active.
 
-AirMouse is a four-person course project from the University of Tehran. It uses an Android phone as a handheld motion controller for a laptop pointer. Turning the phone moves the pointer. A short rotational gesture produces a click, and a quick linear motion produces scrolling. The Android app reads sensors and sends events over the local network. A Python program receives those events and operates the laptop mouse.
+## Part I · First version — the course prototype
 
-The project is interesting because the visible action is simple, while the path from a physical movement to a pointer event crosses several uncertain systems: noisy sensors, calibration, orientation estimation, gesture thresholds, Android scheduling, UDP delivery, and desktop input. The implementation had to make these pieces work together without letting sensor work freeze the app interface.
+The first version was a four-person University of Tehran course project. Its goal was to make pointing, clicking, and scrolling work with phone motion. The interface put connection setup, test buttons, motion feedback, and tuning controls on one screen. That made it a practical development tool: we could adjust a threshold or send a test command without leaving the screen.
 
-The source and the original project report document the course implementation. The attached demonstration video shows the current behavior. The app interface in the report and video may differ from the version that will ultimately be published. This report describes the implementation and evidence available now. Updated interface images and a downloadable APK are planned for a later revision.
+<img src="media/report-main-screen.png" width="225" alt="Original movement preview and tuning controls"> <img src="media/report-connection-screen.png" width="225" alt="Original manual IP and neutral-pose setup">
 
-## 1. Define the interaction
+### 1. Define the interaction
 
 The phone is held in the hand and rotated in space. Yaw and pitch changes move the cursor horizontally and vertically. A rapid rotation around the third axis is interpreted as a click. A quick linear movement along that axis is interpreted as scrolling, with direction determining whether the page moves up or down.
 
 This division gives the user continuous pointer control and two discrete actions without touching the screen. It also creates a classification problem: intentional gestures must be recognized while ordinary pointer movement and the hand's return motion should not trigger them accidentally.
 
-## 2. Split the system across phone and laptop
+### 2. Split the system across phone and laptop
 
 The implementation has two executable parts:
 
@@ -25,7 +25,7 @@ Both devices use the same local network. The sender targets a configurable IP an
 
 The sender and receiver communicate with three kinds of messages: pointer movement, click, and scroll. Movement is relative. It is sent without acknowledgement because a later movement can make up for a dropped small update. Click and scroll commands are discrete actions, so the sender assigns sequence numbers and waits for acknowledgements before considering them delivered. This design treats the cost of losing a motion sample differently from the cost of losing a click.
 
-## 3. Calibrate before mapping motion
+### 3. Calibrate before mapping motion
 
 Raw sensor values do not share a perfect neutral point. A stationary gyroscope can report a small bias, which becomes visible cursor drift after integration. Accelerometer and magnetometer readings also vary with the device and its surroundings.
 
@@ -39,7 +39,7 @@ A separate neutral-pose step captures the phone's reference orientation. Later a
 
 The challenge was practical as much as mathematical. Sensor axes can feel reversed on a real phone, and small calibration errors can become noticeable during cursor control. The app therefore exposes axis inversion controls and lets the user adjust sensitivity and dead-zone behavior rather than requiring a code edit for every device or preference.
 
-## 4. Filter sensor data and estimate orientation
+### 4. Filter sensor data and estimate orientation
 
 Each sensor has a different failure mode. Gyroscope measurements respond quickly to rotation but accumulate bias and drift when integrated. Accelerometer orientation provides a long-term gravity reference, but it is noisy and mixes intentional movement with gravity. Magnetometer data helps establish heading, but nearby metal and electronics can distort it.
 
@@ -49,7 +49,7 @@ For orientation, the code integrates filtered gyroscope rates using the elapsed 
 
 The code also includes a dead zone for very small pointer changes and a maximum movement clamp per packet. These settings address two different problems: suppressing tiny movements that make a stationary pointer twitch, and preventing a single large sample from producing an abrupt cursor jump.
 
-## 5. Detect movement, click, and scroll
+### 5. Detect movement, click, and scroll
 
 After updating orientation, the controller compares the current and previous orientation to calculate cursor deltas. Yaw contributes to horizontal movement and pitch contributes to vertical movement. Sensitivity converts angular changes into pointer displacement.
 
@@ -62,13 +62,13 @@ Using rotation for click and linear acceleration for scroll helps distinguish tw
 
 The thresholds are practical tuning parameters. Too low, and ordinary movement causes unintended actions. Too high, and users must make exaggerated gestures. The project report describes testing these settings on a real phone. It does not provide a systematic participant study or a full distribution of gesture accuracy, so the video should be read as a functional demonstration rather than a quantified usability result.
 
-## 6. Keep time-sensitive work away from the interface thread
+### 6. Keep time-sensitive work away from the interface thread
 
 Sensor callbacks run on a dedicated Android `HandlerThread` named `AirMouse-Sensor`. Network sending runs on a worker pool. The main thread handles the interface, while Android's `RenderThread` handles rendering. This separation prevents sensor processing and socket operations from directly blocking interface updates.
 
 The app requests a sensor delay of 10,000 microseconds, corresponding to a nominal 100 Hz. The Android sensor hardware abstraction layer chooses the effective delivery rate, so the configured request is not an exact timing guarantee. The implementation uses event timestamps to calculate elapsed time for gyro integration and rejects invalid or implausibly large time differences to limit integration errors.
 
-## 7. Instrument the pipeline with Perfetto
+### 7. Instrument the pipeline with Perfetto
 
 The project added named `android.os.Trace` sections around sensor callbacks, filtering, fusion, cursor-delta calculation, and UDP sending. It also recorded counters for gyro sample intervals, cursor movement, and sensor-to-UDP delay. This made it possible to query specific parts of the pipeline in Perfetto instead of estimating behavior from a screen recording.
 
@@ -84,9 +84,9 @@ The reported capture lasted 33.26 seconds and was approximately 71.6 MB. It cove
 | Filter and classification pipeline | 86.72 microseconds average per event | Approximately 0.91% of a 9.5 ms sample interval, so the measured computation was not the dominant time cost in this trace. |
 | Sensor processing CPU bursts | About 366 microseconds average | Processing ran as short bursts on the dedicated sensor thread. The trace report found no sign of starvation. |
 | Gyroscope-related CPU use | About 1.61 seconds total | Higher than the accelerometer and magnetometer paths because gyro updates drive the main filter, fusion, gesture, and cursor-delta pipeline. |
-| Sensor-thread scheduled runtime | About 17.9 seconds total, across roughly 7,855 schedules | The report attributes about 8.9 seconds to the two larger cores and estimates roughly 236 schedules or wakeups per second for this capture. |
-| Sensor event to UDP socket send | 14.36 ms average, 11.33 ms minimum, 36.28 ms maximum, across 2,666 sends | This includes Android-side waiting and scheduling before the packet leaves the phone. It is not a measurement of pointer display latency on the laptop. |
-| UDP send call duration | 699 microseconds average, 6.5 ms maximum | The socket call itself was a smaller part of the average sensor-to-send delay. |
+| App scheduled CPU time and sensor-thread scheduling | About 17.9 seconds across app threads; roughly 7,855 sensor-thread schedules | The report attributes about 8.9 seconds to the two larger cores and estimates roughly 236 schedules or wakeups per second for this capture. |
+| Sensor event to UDP socket send | 14.36 ms average, 11.33 ms minimum, 36.28 ms maximum | This includes Android-side waiting and scheduling before the packet leaves the phone. It is not a measurement of pointer display latency on the laptop. |
+| UDP send call duration | 699 microseconds average, 6.5 ms maximum across 2,666 sends | The socket call itself was a smaller part of the average sensor-to-send delay. |
 | Slow-motion cursor delta | About 9–11 pixels average and 23–27 pixels maximum in the selected two-second buckets | Cursor updates were smaller during the segment classified as slow movement. |
 | Sudden-motion cursor delta | About 17–30 pixels average and up to 59.4 pixels maximum in selected buckets | Larger hand movements produced larger pointer updates. The report found no clear increase in average sensor-to-UDP delay for the sudden-motion segment. |
 
@@ -94,7 +94,7 @@ The key performance lesson is that the filter itself was inexpensive in this cap
 
 The trace also showed why sample rate is a design tradeoff. More frequent samples can make motion feel more responsive, but each sample wakes processing and often network work. The report identifies approximately 100 Hz as a reasonable balance for this implementation, based on the observed processing cost and responsiveness. A single trace does not prove that this is optimal across devices or users.
 
-## 8. Challenges and what the team learned
+### 8. Challenges and what the team learned
 
 ### Stationary drift
 
@@ -120,12 +120,61 @@ The measured filter pipeline took 86.72 microseconds on average, but the average
 
 The magnetometer can be affected by nearby electronics and metal. Android scheduling can vary under load. Euler-angle conversion can become less reliable near particular orientations, including pitch near 90 degrees. The intended phone posture makes that case uncommon, but the implementation does not eliminate it. A broader evaluation should repeat the trace on multiple phones and under different UI and CPU loads.
 
-## 9. Demonstration and current deliverables
+### 9. Demonstration
 
-The demonstration video shows AirMouse operating the laptop pointer while the phone is visible. It is included at [`media/airmouse-demo.MOV`](media/airmouse-demo.MOV). The four interface screenshots in the project report are also included in `media/`. They document the earlier course-project UI. The video demonstrates pointer movement and gesture interaction. It is not a controlled performance test.
+The [original demo video](media/airmouse-demo.MOV) shows the phone and laptop together while the prototype is in use. The [original calibration screen](media/report-calibration-screen.png) and [magnetometer screen](media/report-magnetometer-screen.png) show how we exposed sensor setup during development.
 
-The supplied source archive contains the Android sender, Python receiver, Gradle wrapper, and source-level Perfetto trace markers. It does not contain a built APK. The current repository version also has a different interface from the interface shown in parts of the original report. Updated UI screenshots and an installable APK can be added after the UI is finalized and the APK is built and verified.
-
-## 10. Scope of the evidence
+### 10. Scope of the evidence
 
 The project report and Perfetto analysis support claims about the implemented sensor pipeline, the gesture design, and measured Android-side timing in one captured run. The supplied material does not establish medical tremor detection, accessibility outcomes, comparative filter superiority, or general performance across devices. A future personal extension could explore calibration and filtering for steadier cursor control, then measure cursor jitter and responsiveness in repeatable tasks. That extension should be described separately from the four-person course implementation and evaluated with its own data.
+
+## Part II · Redesigned Android app
+
+| Task | First version | Redesigned version |
+| --- | --- | --- |
+| Connect | Enter the laptop IP and port on the main screen | Find receivers on Wi-Fi, choose a laptop, or fall back to manual IP |
+| Start pointing | Set a neutral pose, then start sending | Start controlling captures the current grip as the neutral pose |
+| Adjust during use | Tune alongside raw readings and test actions | Use sensitivity and Recenter on Home |
+| Troubleshoot | Read live values and network counters near the main controls | Open Settings for raw sensors, motion preferences, calibration, and connection help |
+
+### 1. Make connecting a guided task
+
+Home now shows connection status in the laptop card. **Find** opens a page that explains how to start the receiver and puts the same-network requirement next to the scan. A discovered laptop is listed by name and IP. Selecting it checks for a reply before Home shows **Connected**. **Scan again** handles discovery retries, while **Enter IP manually** gives a route when local broadcast discovery fails.
+
+The Android app sends a UDP discovery broadcast. The Python receiver replies with its name, port, and protocol version. A separate unicast probe checks the chosen address. This matters because knowing an IP and knowing that a compatible receiver is responding are two different steps. The receiver still needs to be running on the laptop. The screenshots show the Python setup flow.
+
+<img src="media/v2/screen-1.jpg" width="225" alt="Home before connecting"> <img src="media/v2/screen-2.jpg" width="225" alt="Discovery page listing an available laptop"> <img src="media/v2/screen-3.jpg" width="225" alt="Home after verifying the receiver">
+
+### 2. Let the user start from a comfortable grip
+
+On the first screen, the user had to set a neutral pose explicitly. In the redesign, **Start controlling** captures the reference orientation from the user's current grip and begins sending input when the controller is ready. The main action becomes **Pause** while controlling. **Recenter** captures a fresh reference when the grip changes. The sensitivity slider keeps the most likely adjustment close to the pointer controls.
+
+Recenter is an interaction reset. Sensor calibration estimates physical sensor bias or scale. Keeping the two actions distinct means a user who shifts their grip can resume pointing without repeating calibration.
+
+### 3. Make calibration easier to follow
+
+The redesigned page starts with the stationary gyroscope capture. It labels accelerometer and magnetometer calibration as advanced steps. The six accelerometer positions are described in terms of the phone's edges and screen, and a counter shows how many have been captured. For the magnetometer, the screen describes the figure-eight motion and shows the saved state after capture. The screen also offers a reset.
+
+The underlying procedures come from the first prototype. The change is in the guidance and feedback: the user gets a physical instruction, progress, and a clear completion state before moving on.
+
+<img src="media/v2/screen-5.jpg" width="225" alt="Calibration instructions and starting state"> <img src="media/v2/screen-6.jpg" width="225" alt="Six accelerometer orientations and magnetometer instructions"> <img src="media/v2/screen-7.jpg" width="225" alt="Completed calibration with six of six orientations captured">
+
+### 4. Move technical controls to Settings
+
+Settings brings together **Sensor calibration**, **Motion preferences**, **Live diagnostics**, and **How to connect**. Motion preferences keeps direction inversion and complementary sensor fusion configurable. Diagnostics shows detected hardware and raw accelerometer, gyroscope, and magnetometer readings before AirMouse calibration or filtering. The roughly five updates per second shown in Diagnostics are display updates. Sensor sampling and pointer processing have their own cadence.
+
+<img src="media/v2/screen-4.jpg" width="225" alt="Settings page"> <img src="media/v2/screen-9.jpg" width="225" alt="Direction and fusion preferences"> <img src="media/v2/screen-10.jpg" width="225" alt="Raw readings and detected sensor hardware">
+
+### 5. Handle loss of contact with the laptop
+
+The screenshots capture a real failure state: Home returns to **No laptop connected** and displays **Laptop unreachable**. In the first redesign build, an unanswered periodic probe immediately stopped control. The receiver also handled pointer actions and probe replies in the same loop, where PyAutoGUI's default pause could hold up replies during movement.
+
+A follow-up source patch waits for three consecutive missed probes, removes the receiver's per-action pause, and routes the older launcher through the current receiver. Localhost checks confirmed discovery, probe replies, and click acknowledgements. Sustained phone-to-laptop use with the patched Android build still needs verification. The failure screenshot shows the earlier behavior.
+
+<img src="media/v2/screen-12.jpg" width="225" alt="AirMouse showing Laptop unreachable">
+
+### 6. What the two versions demonstrate
+
+The first version established the sensor-to-cursor pipeline and measured its Android-side performance. The redesigned screenshots document the guided connection flow, the connected state, calibration completion, and diagnostics. The Perfetto numbers above belong to the first version's single 33.26-second capture. There is no comparable trace or controlled usability comparison for the redesigned app in the supplied materials.
+
+A later desktop receiver window also exists in source, with build packaging for Windows and Apple silicon Macs. Its native packages still need platform validation. The updated Android screenshots show the receiver being started from the terminal.
